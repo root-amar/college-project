@@ -1,6 +1,6 @@
-# Contributing to FoodHub
+# Contributing to Fresh Bite
 
-Thank you for contributing to FoodHub. Please follow these guidelines to keep the codebase maintainable and secure.
+Thank you for contributing to Fresh Bite. Please follow these guidelines to keep the codebase maintainable and secure.
 
 ## Workflow
 

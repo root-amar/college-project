@@ -7,7 +7,7 @@ use FoodHub\MenuRepository;
 require_once dirname(__DIR__) . '/src/Bootstrap.php';
 Bootstrap::init();
 
-$pageTitle = 'FoodHub | Food Delivery Platform';
+$pageTitle = 'Fresh Bite | Fresh Food Delivered Fast';
 $activePage = 'home';
 
 $categories = [];
@@ -25,10 +25,10 @@ require dirname(__DIR__) . '/templates/header.php';
 <section class="hero">
     <div class="hero-content">
         <h1>Delicious Food, Delivered Fast.</h1>
-        <p>Order your favorite meals from the best local restaurants.</p>
+        <p>Order your favorite freshly prepared meals with Fresh Bite.</p>
         <div class="cta-buttons">
             <a href="menu.php" class="btn btn-primary">Browse Menu</a>
-            <a href="checkout.php" class="btn btn-secondary">Go to Checkout</a>
+            <a href="cart.php" class="btn btn-secondary">View Cart</a>
         </div>
     </div>
 </section>
@@ -37,7 +37,7 @@ require dirname(__DIR__) . '/templates/header.php';
     <div class="container">
         <div class="section-header centered">
             <h2>Popular Categories</h2>
-            <p class="section-subtitle">Explore dishes by category</p>
+            <p class="section-subtitle">Explore Fresh Bite dishes by category</p>
         </div>
 
         <?php if ($dbUnavailable): ?>

@@ -1,0 +1,22 @@
+Options -Indexes
+
+<FilesMatch "^\.(env|git|htaccess|gitattributes|gitignore)|composer\.(json|lock)$|phpunit\.xml(\.dist)?$|\.(sql|log|ini|bak|md)$">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</FilesMatch>
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # Never serve internal directories or repository metadata
+    RewriteRule ^(\.git|\.github|config|src|templates|database|tests|vendor)(/|$) - [F,L,NC]
+
+    # Route requests into public/ when deployed directly under XAMPP htdocs
+    RewriteCond %{REQUEST_URI} !/public/ [NC]
+    RewriteRule ^(.*)$ public/$1 [L]
+</IfModule>

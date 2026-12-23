@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root_test_password
+          MYSQL_DATABASE: foodhub_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -proot_test_password"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup PHP 8.2
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          extensions: mysqli
+          tools: composer:v2
+
+      - name: Check PHP syntax
+        run: composer lint
+
+      - name: Install Composer dev dependencies
+        run: composer install --no-interaction --no-progress
+
+      - name: Load schema, seed data, and create least-privilege app user
+        run: |
+          mysql -h 127.0.0.1 -u root -proot_test_password foodhub_test < database/schema.sql
+          mysql -h 127.0.0.1 -u root -proot_test_password foodhub_test < database/seed.sql
+          mysql -h 127.0.0.1 -u root -proot_test_password -e "
+            CREATE USER IF NOT EXISTS 'foodhub_app'@'%' IDENTIFIED BY 'test_app_password';
+            GRANT SELECT, INSERT, UPDATE, DELETE ON foodhub_test.* TO 'foodhub_app'@'%';
+            FLUSH PRIVILEGES;
+          "
+
+      - name: Run PHPUnit test suite
+        env:
+          RUN_DB_TESTS: '1'
+          APP_ENV: testing
+          APP_DEBUG: 'false'
+          DB_HOST: 127.0.0.1
+          DB_PORT: '3306'
+          DB_NAME: foodhub_test
+          DB_USER: foodhub_app
+          DB_PASS: test_app_password
+        run: vendor/bin/phpunit --testdox

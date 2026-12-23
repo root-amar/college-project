@@ -4,11 +4,23 @@ declare(strict_types=1);
 namespace FoodHub;
 
 /**
- * Security primitives for HTML escaping, CSRF tokens, session hardening, and HTTP headers.
+ * Security primitives for HTML escaping, CSRF tokens, session hardening,
+ * single-use checkout nonces, redirect sanitization, and confirmation authorization.
  */
 final class Security
 {
     private const CSRF_SESSION_KEY = '_foodhub_csrf_token';
+    private const CHECKOUT_NONCE_KEY = '_foodhub_checkout_nonce';
+    private const FLASH_SESSION_KEY = '_foodhub_flashes';
+    private const AUTHORIZED_ORDERS_KEY = '_foodhub_authorized_orders';
+
+    private const ALLOWED_INTERNAL_PAGES = [
+        'index.php',
+        'menu.php',
+        'item-details.php',
+        'cart.php',
+        'checkout.php',
+    ];
 
     public static function e(?string $value): string
     {
@@ -61,13 +73,7 @@ final class Security
 
     public static function csrfToken(): string
     {
-        if (PHP_SAPI !== 'cli' && session_status() !== PHP_SESSION_ACTIVE) {
-            self::startSecureSession();
-        }
-
-        if (!isset($_SESSION) || !is_array($_SESSION)) {
-            $_SESSION = [];
-        }
+        self::ensureSessionBucket();
 
         $existing = $_SESSION[self::CSRF_SESSION_KEY] ?? null;
         if (is_string($existing) && strlen($existing) === 64) {
@@ -91,5 +97,145 @@ final class Security
         }
 
         return hash_equals($expected, $submittedToken);
+    }
+
+    public static function checkoutNonce(): string
+    {
+        self::ensureSessionBucket();
+
+        $existing = $_SESSION[self::CHECKOUT_NONCE_KEY] ?? null;
+        if (is_string($existing) && strlen($existing) === 64) {
+            return $existing;
+        }
+
+        $nonce = bin2hex(random_bytes(32));
+        $_SESSION[self::CHECKOUT_NONCE_KEY] = $nonce;
+        return $nonce;
+    }
+
+    public static function verifyCheckoutNonce(?string $submittedNonce): bool
+    {
+        if (!is_string($submittedNonce) || $submittedNonce === '') {
+            return false;
+        }
+
+        $expected = $_SESSION[self::CHECKOUT_NONCE_KEY] ?? null;
+        if (!is_string($expected) || $expected === '') {
+            return false;
+        }
+
+        return hash_equals($expected, $submittedNonce);
+    }
+
+    public static function consumeCheckoutNonce(): void
+    {
+        self::ensureSessionBucket();
+        unset($_SESSION[self::CHECKOUT_NONCE_KEY]);
+    }
+
+    public static function authorizeOrderConfirmation(string $orderReference, string $rawToken): void
+    {
+        self::ensureSessionBucket();
+
+        if (!isset($_SESSION[self::AUTHORIZED_ORDERS_KEY]) || !is_array($_SESSION[self::AUTHORIZED_ORDERS_KEY])) {
+            $_SESSION[self::AUTHORIZED_ORDERS_KEY] = [];
+        }
+
+        $_SESSION[self::AUTHORIZED_ORDERS_KEY][$orderReference] = hash('sha256', $rawToken);
+    }
+
+    public static function getAuthorizedOrderTokenHash(string $orderReference): ?string
+    {
+        if ($orderReference === '' || !isset($_SESSION[self::AUTHORIZED_ORDERS_KEY]) || !is_array($_SESSION[self::AUTHORIZED_ORDERS_KEY])) {
+            return null;
+        }
+
+        $hash = $_SESSION[self::AUTHORIZED_ORDERS_KEY][$orderReference] ?? null;
+        return is_string($hash) && strlen($hash) === 64 ? $hash : null;
+    }
+
+    public static function flash(string $type, string $message): void
+    {
+        self::ensureSessionBucket();
+
+        if (!in_array($type, ['success', 'error', 'warning', 'info'], true)) {
+            $type = 'info';
+        }
+
+        if (!isset($_SESSION[self::FLASH_SESSION_KEY]) || !is_array($_SESSION[self::FLASH_SESSION_KEY])) {
+            $_SESSION[self::FLASH_SESSION_KEY] = [];
+        }
+
+        $_SESSION[self::FLASH_SESSION_KEY][] = [
+            'type' => $type,
+            'message' => $message,
+        ];
+    }
+
+    /**
+     * @return list<array{type:string,message:string}>
+     */
+    public static function consumeFlashes(): array
+    {
+        if (!isset($_SESSION[self::FLASH_SESSION_KEY]) || !is_array($_SESSION[self::FLASH_SESSION_KEY])) {
+            return [];
+        }
+
+        $flashes = $_SESSION[self::FLASH_SESSION_KEY];
+        unset($_SESSION[self::FLASH_SESSION_KEY]);
+
+        $clean = [];
+        foreach ($flashes as $entry) {
+            if (is_array($entry) && isset($entry['type'], $entry['message'])) {
+                $clean[] = [
+                    'type' => (string) $entry['type'],
+                    'message' => (string) $entry['message'],
+                ];
+            }
+        }
+
+        return $clean;
+    }
+
+    public static function sanitizeInternalRedirect(?string $target, string $fallback = 'cart.php'): string
+    {
+        if (!is_string($target)) {
+            return $fallback;
+        }
+
+        $trimmed = trim($target);
+        if (
+            $trimmed === ''
+            || str_contains($trimmed, "\r")
+            || str_contains($trimmed, "\n")
+            || str_contains($trimmed, '\\')
+            || str_starts_with($trimmed, '//')
+        ) {
+            return $fallback;
+        }
+
+        $parsed = parse_url($trimmed);
+        if ($parsed === false || isset($parsed['scheme']) || isset($parsed['host']) || isset($parsed['user']) || isset($parsed['pass'])) {
+            return $fallback;
+        }
+
+        $path = ltrim((string) ($parsed['path'] ?? ''), '/');
+        if (!in_array($path, self::ALLOWED_INTERNAL_PAGES, true)) {
+            return $fallback;
+        }
+
+        $query = isset($parsed['query']) && $parsed['query'] !== '' ? '?' . $parsed['query'] : '';
+        return $path . $query;
+    }
+
+    private static function ensureSessionBucket(): void
+    {
+        if (PHP_SAPI !== 'cli' && session_status() !== PHP_SESSION_ACTIVE) {
+            self::startSecureSession();
+        }
+
+        if (!isset($_SESSION) || !is_array($_SESSION)) {
+            $_SESSION = [];
+        }
     }
 }

@@ -2,7 +2,9 @@
 declare(strict_types=1);
 
 use FoodHub\Bootstrap;
+use FoodHub\CartService;
 use FoodHub\MenuRepository;
+use FoodHub\Security;
 
 require_once dirname(__DIR__) . '/src/Bootstrap.php';
 Bootstrap::init();
@@ -28,6 +30,8 @@ if (!$dbUnavailable && $item === null) {
 }
 
 $pageTitle = $item !== null ? ($item['name'] . ' | Fresh Bite') : 'Dish Not Found | Fresh Bite';
+$flashes = Security::consumeFlashes();
+$csrfToken = Security::csrfToken();
 
 require dirname(__DIR__) . '/templates/header.php';
 ?>
@@ -36,6 +40,15 @@ require dirname(__DIR__) . '/templates/header.php';
         <nav class="breadcrumb" aria-label="Breadcrumb">
             <a href="menu.php">&larr; Back to Menu</a>
         </nav>
+
+        <?php foreach ($flashes as $flash): ?>
+            <div class="alert alert-<?= e($flash['type']) ?>" role="status">
+                <?= e($flash['message']) ?>
+                <?php if ($flash['type'] === 'success'): ?>
+                    <a href="cart.php">View Cart</a>
+                <?php endif; ?>
+            </div>
+        <?php endforeach; ?>
 
         <?php if ($dbUnavailable): ?>
             <div class="alert alert-error" role="alert">
@@ -64,15 +77,29 @@ require dirname(__DIR__) . '/templates/header.php';
                     <p class="menu-card-desc"><?= e($item['description']) ?></p>
                 </section>
 
-                <div class="alert alert-info">
-                    Cart and online ordering will be activated in Phase 2.
-                </div>
+                <form class="add-to-cart-form" method="post" action="cart.php">
+                    <input type="hidden" name="csrf_token" value="<?= e($csrfToken) ?>">
+                    <input type="hidden" name="action" value="add">
+                    <input type="hidden" name="menu_item_id" value="<?= e((string) $item['id']) ?>">
+                    <input type="hidden" name="redirect_to" value="item-details.php?id=<?= e((string) $item['id']) ?>">
 
-                <div>
-                    <button type="button" class="btn btn-disabled" disabled aria-disabled="true">
-                        Add to Cart - <?= e(MenuRepository::formatPrice($item['price'])) ?> (Phase 2)
+                    <label class="form-label" for="detail-qty">Quantity</label>
+                    <input
+                        class="qty-input"
+                        id="detail-qty"
+                        name="quantity"
+                        type="number"
+                        min="1"
+                        max="<?= e((string) CartService::MAX_ITEM_QUANTITY) ?>"
+                        value="1"
+                        required
+                    >
+
+                    <button type="submit" class="btn btn-primary">
+                        Add to Cart - <?= e(MenuRepository::formatPrice($item['price'])) ?>
                     </button>
-                </div>
+                    <a href="cart.php" class="btn btn-secondary">View Cart</a>
+                </form>
             </article>
         <?php endif; ?>
     </div>

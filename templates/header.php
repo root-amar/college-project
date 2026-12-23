@@ -1,9 +1,11 @@
 <?php
 declare(strict_types=1);
 
+use FoodHub\CartService;
+
 $pageTitle = $pageTitle ?? 'Fresh Bite';
 $activePage = $activePage ?? '';
-$cartItemCount = $cartItemCount ?? 0;
+$cartItemCount = $cartItemCount ?? CartService::sessionItemCount();
 ?>
 <!DOCTYPE html>
 <html lang="en">

@@ -27,7 +27,7 @@ if (!$dbUnavailable && $item === null) {
     http_response_code(404);
 }
 
-$pageTitle = $item !== null ? ($item['name'] . ' | FoodHub') : 'Dish Not Found | FoodHub';
+$pageTitle = $item !== null ? ($item['name'] . ' | Fresh Bite') : 'Dish Not Found | Fresh Bite';
 
 require dirname(__DIR__) . '/templates/header.php';
 ?>

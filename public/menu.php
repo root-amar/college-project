@@ -7,7 +7,7 @@ use FoodHub\MenuRepository;
 require_once dirname(__DIR__) . '/src/Bootstrap.php';
 Bootstrap::init();
 
-$pageTitle = 'Menu | FoodHub';
+$pageTitle = 'Menu | Fresh Bite';
 $activePage = 'menu';
 
 $selectedCategory = trim((string) ($_GET['category'] ?? ''));

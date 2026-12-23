@@ -7,7 +7,7 @@ use FoodHub\Security;
 require_once dirname(__DIR__) . '/src/Bootstrap.php';
 Bootstrap::init();
 
-$pageTitle = 'Checkout | FoodHub';
+$pageTitle = 'Checkout | Fresh Bite';
 $activePage = 'checkout';
 $csrfToken = Security::csrfToken();
 

@@ -1,15 +1,14 @@
-# FoodHub
+# Fresh Bite
 
-A PHP and MySQL food delivery web application built with HTML5, CSS3, and strict parameterized `mysqli`.
+**Fresh Bite** is a PHP 8 and MySQL food delivery web application built with HTML5, CSS3, Vanilla JavaScript, and strict parameterized `mysqli`.
 
-## Current Status (Phase 1)
+## Current Capabilities (Phase 2)
 
-Phase 1 delivers the security foundation, unified accessible UI, normalized MySQL schema, dynamic catalog browsing, and automated CI checks:
-
-- **Webroot separation & security core**: Public entry points live under `public/`, while configuration (`config/`), PHP classes (`src/`), layout partials (`templates/`), SQL scripts (`database/`), and tests (`tests/`) sit outside the web root with Apache `.htaccess` deny rules.
-- **Unified responsive UI**: Shared templates and a consistent rose/slate theme in `public/assets/css/style.css`, keyboard focus indicators, bound form labels, and semantic landmarks.
-- **Dynamic menu catalog**: `public/index.php`, `public/menu.php` (with category filtering and search), and `public/item-details.php` read live data from MySQL using prepared statements and UTF-8 HTML output escaping.
-- **Planned for Phase 2**: Session shopping cart, transactional checkout order creation, customer authentication, order history, and admin menu/order management. Checkout currently displays a safe non-card payment method placeholder (`Cash on Delivery`) and does not accept raw card numbers.
+- **Fresh Bite Catalog & Search**: Browse categories (`public/index.php`), filter and search dishes (`public/menu.php`), and inspect dish details (`public/item-details.php`) powered by MySQLi prepared statements.
+- **Session-Based Shopping Cart**: Add items, update quantities (1–20), remove dishes, or clear the cart (`public/cart.php`) with server-authoritative MySQL pricing, availability checks, and CSRF protection.
+- **Transactional Checkout**: Collect validated customer delivery details and safe payment selection (`Cash on Delivery` or clearly labeled `Simulated Demo Payment` — never raw card numbers or CVVs) on `public/checkout.php`, persisting `orders` and historical `order_items` price snapshots atomically inside a MySQL transaction with duplicate-submission protection.
+- **Protected Order Confirmation**: View itemized confirmation details (`public/order-confirmation.php`) using high-entropy unique order references (`FB-...`) bound to a cryptographic token in the placing browser session.
+- **Planned for Later Phases**: Customer registration/login, customer order history, admin menu/order management, and optional restaurant management.
 
 ---
 
@@ -17,20 +16,26 @@ Phase 1 delivers the security foundation, unified accessible UI, normalized MySQ
 
 ```text
 .
-├── .github/workflows/ci.yml   # Automated PHP lint, MySQL schema load, and PHPUnit suite
-├── config/database.php        # Environment-backed database configuration
+├── .github/workflows/ci.yml               # PHP lint, MySQL schema & migration verification, and PHPUnit suite
+├── config/database.php                    # Environment-backed MySQLi database configuration
 ├── database/
-│   ├── schema.sql             # Normalized MySQL 8.0+ / MariaDB 10.4+ schema
-│   └── seed.sql               # Idempotent sample categories and menu items
+│   ├── migrations/
+│   │   └── 002_phase2_checkout_orders.sql # Repeatable Phase 2 upgrade migration preserving existing data
+│   ├── schema.sql                         # Normalized MySQL 8.0+ / MariaDB 10.4+ schema
+│   └── seed.sql                           # Idempotent sample categories and menu items
 ├── public/
-│   ├── assets/css/style.css   # Unified responsive & accessible stylesheet
-│   ├── index.php              # Landing page & category directory
-│   ├── menu.php               # Dynamic menu listing, category filter, and search
-│   ├── item-details.php       # Dynamic dish detail view (404 on invalid IDs)
-│   └── checkout.php           # Safe checkout layout (order submission in Phase 2)
-├── src/                       # Bootstrap, Env loader, Database, Security, MenuRepository
-├── templates/                 # Shared header and footer templates
-└── tests/                     # PHPUnit unit and integration tests
+│   ├── assets/
+│   │   ├── css/style.css                  # Unified responsive & accessible rose/slate stylesheet
+│   │   └── js/app.js                      # Progressive client confirmation helper
+│   ├── index.php                          # Fresh Bite landing page & category directory
+│   ├── menu.php                           # Dynamic menu listing, filtering, search, and quick add-to-cart
+│   ├── item-details.php                   # Dish detail view with quantity selection
+│   ├── cart.php                           # Session cart management (add, update, remove, clear)
+│   ├── checkout.php                       # Validated transactional checkout
+│   └── order-confirmation.php             # Session-authorized order confirmation receipt
+├── src/                                   # Bootstrap, Env, Database, Security, Repositories & Services
+├── templates/                             # Shared header and footer templates
+└── tests/                                 # PHPUnit unit and integration tests
 ```
 
 ---
@@ -55,14 +60,18 @@ FLUSH PRIVILEGES;
 ```
 
 2. Import the schema and seed data into `foodhub`:
-   - Via CLI:
+   - Fresh install via CLI:
      ```bash
      mysql -u root -p foodhub < database/schema.sql
      mysql -u root -p foodhub < database/seed.sql
      ```
-   - Or via **phpMyAdmin**: select the `foodhub` database, then import `database/schema.sql` followed by `database/seed.sql`.
+   - Upgrading an existing Phase 1 database without losing data:
+     ```bash
+     mysql -u root -p foodhub < database/migrations/002_phase2_checkout_orders.sql
+     ```
+   - Or via **phpMyAdmin**: select the `foodhub` database and import `database/schema.sql` (or the migration script) followed by `database/seed.sql`.
 
-3. Create your local environment file from the template:
+3. Create your local `.env` file from the template:
 
 ```bash
 cp .env.example .env
@@ -70,7 +79,7 @@ cp .env.example .env
 
 Update `DB_USER` and `DB_PASS` inside `.env` to match your local MySQL user. Never commit `.env` to version control.
 
-### 3. Run the Application
+### 3. Run Fresh Bite Locally
 
 - **Option A — PHP built-in server (recommended for development)**:
   ```bash
@@ -93,7 +102,7 @@ composer lint
 composer test
 ```
 
-To run the full MySQL integration and live HTTP smoke tests locally against a test database:
+To run the full MySQL integration and live HTTP end-to-end tests locally against a populated test database:
 
 ```bash
 RUN_DB_TESTS=1 DB_HOST=127.0.0.1 DB_NAME=foodhub DB_USER=foodhub_app DB_PASS=your_strong_password vendor/bin/phpunit --testdox

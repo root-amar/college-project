@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 use FoodHub\Bootstrap;
+use FoodHub\MenuRepository;
 
 require_once dirname(__DIR__) . '/src/Bootstrap.php';
 Bootstrap::init();
@@ -9,29 +10,24 @@ Bootstrap::init();
 $pageTitle = 'Menu | FoodHub';
 $activePage = 'menu';
 
-$menuItems = [
-    [
-        'id' => 1,
-        'name' => 'Margherita Pizza',
-        'category' => 'Pizza',
-        'description' => 'Classic cheese and tomato pizza with fresh basil.',
-        'price' => '12.99',
-    ],
-    [
-        'id' => 2,
-        'name' => 'Cheeseburger',
-        'category' => 'Burgers',
-        'description' => 'Juicy beef patty with melted cheddar.',
-        'price' => '8.99',
-    ],
-    [
-        'id' => 3,
-        'name' => 'California Roll',
-        'category' => 'Sushi',
-        'description' => 'Crab, avocado, and cucumber rolled in seasoned rice.',
-        'price' => '7.99',
-    ],
-];
+$selectedCategory = trim((string) ($_GET['category'] ?? ''));
+$searchQuery = trim((string) ($_GET['q'] ?? ''));
+
+$categories = [];
+$menuItems = [];
+$dbUnavailable = false;
+
+try {
+    $repo = new MenuRepository(Bootstrap::database());
+    $categories = $repo->getCategories();
+    $menuItems = $repo->getMenuItems(
+        $selectedCategory !== '' ? $selectedCategory : null,
+        $searchQuery !== '' ? $searchQuery : null
+    );
+} catch (RuntimeException) {
+    $dbUnavailable = true;
+    http_response_code(503);
+}
 
 require dirname(__DIR__) . '/templates/header.php';
 ?>
@@ -39,24 +35,83 @@ require dirname(__DIR__) . '/templates/header.php';
     <div class="container">
         <div class="section-header">
             <h1>Our Menu</h1>
-            <p class="section-subtitle">Freshly prepared dishes available to browse</p>
+            <p class="section-subtitle">Freshly prepared dishes from our local kitchen</p>
         </div>
 
-        <div class="menu-grid">
-            <?php foreach ($menuItems as $item): ?>
-                <article class="card">
-                    <div class="menu-card-header">
-                        <h2 class="menu-card-title"><?= e($item['name']) ?></h2>
-                        <span class="category-badge"><?= e($item['category']) ?></span>
-                    </div>
-                    <p class="menu-card-desc"><?= e($item['description']) ?></p>
-                    <div class="menu-card-footer">
-                        <span class="price">$<?= e($item['price']) ?></span>
-                        <a href="item-details.php?id=<?= e((string) $item['id']) ?>" class="btn btn-primary btn-sm">View Details</a>
-                    </div>
-                </article>
-            <?php endforeach; ?>
-        </div>
+        <?php if ($dbUnavailable): ?>
+            <div class="alert alert-error" role="alert">
+                The menu catalog is temporarily unavailable. Please verify your database connection and imported schema.
+            </div>
+        <?php else: ?>
+            <div class="filter-bar">
+                <nav class="filter-pills" aria-label="Filter menu by category">
+                    <a
+                        class="filter-pill"
+                        href="menu.php<?= $searchQuery !== '' ? '?q=' . e(urlencode($searchQuery)) : '' ?>"
+                        <?= $selectedCategory === '' ? 'aria-current="true"' : '' ?>
+                    >
+                        All
+                    </a>
+                    <?php foreach ($categories as $category): ?>
+                        <?php
+                        $queryParams = ['category' => $category['slug']];
+                        if ($searchQuery !== '') {
+                            $queryParams['q'] = $searchQuery;
+                        }
+                        $filterHref = 'menu.php?' . http_build_query($queryParams);
+                        ?>
+                        <a
+                            class="filter-pill"
+                            href="<?= e($filterHref) ?>"
+                            <?= $selectedCategory === $category['slug'] ? 'aria-current="true"' : '' ?>
+                        >
+                            <?= e($category['name']) ?>
+                        </a>
+                    <?php endforeach; ?>
+                </nav>
+
+                <form class="search-form" method="get" action="menu.php" role="search">
+                    <?php if ($selectedCategory !== ''): ?>
+                        <input type="hidden" name="category" value="<?= e($selectedCategory) ?>">
+                    <?php endif; ?>
+                    <label class="sr-only" for="menu-search">Search dishes</label>
+                    <input
+                        class="form-control"
+                        id="menu-search"
+                        name="q"
+                        type="search"
+                        value="<?= e($searchQuery) ?>"
+                        placeholder="Search dishes..."
+                        maxlength="100"
+                    >
+                    <button class="btn btn-secondary btn-sm" type="submit">Search</button>
+                </form>
+            </div>
+
+            <?php if ($menuItems === []): ?>
+                <div class="empty-state">
+                    <h2>No matching dishes found</h2>
+                    <p class="section-subtitle">Try clearing your category filter or searching with a different keyword.</p>
+                    <a href="menu.php" class="btn btn-primary btn-sm">View Full Menu</a>
+                </div>
+            <?php else: ?>
+                <div class="menu-grid">
+                    <?php foreach ($menuItems as $item): ?>
+                        <article class="card">
+                            <div class="menu-card-header">
+                                <h2 class="menu-card-title"><?= e($item['name']) ?></h2>
+                                <span class="category-badge"><?= e($item['category_name']) ?></span>
+                            </div>
+                            <p class="menu-card-desc"><?= e($item['description']) ?></p>
+                            <div class="menu-card-footer">
+                                <span class="price"><?= e(MenuRepository::formatPrice($item['price'])) ?></span>
+                                <a href="item-details.php?id=<?= e((string) $item['id']) ?>" class="btn btn-primary btn-sm">View Details</a>
+                            </div>
+                        </article>
+                    <?php endforeach; ?>
+                </div>
+            <?php endif; ?>
+        <?php endif; ?>
     </div>
 </section>
 <?php require dirname(__DIR__) . '/templates/footer.php'; ?>

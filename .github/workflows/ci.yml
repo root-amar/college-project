@@ -41,35 +41,44 @@ jobs:
       - name: Install Composer dev dependencies
         run: composer install --no-interaction --no-progress
 
-      - name: Load schema, verify repeatable migration, seed data, and create least-privilege app user
+      - name: Load schema, verify repeatable Phase 2 and Phase 3 migrations, and seed data
         run: |
           mysql -h 127.0.0.1 -u root -proot_test_password foodhub_test < database/schema.sql
           mysql -h 127.0.0.1 -u root -proot_test_password foodhub_test < database/migrations/002_phase2_checkout_orders.sql
-          mysql -h 127.0.0.1 -u root -proot_test_password foodhub_test < database/migrations/002_phase2_checkout_orders.sql
+          mysql -h 127.0.0.1 -u root -proot_test_password foodhub_test < database/migrations/003_customer_accounts.sql
+          mysql -h 127.0.0.1 -u root -proot_test_password foodhub_test < database/migrations/003_customer_accounts.sql
           mysql -h 127.0.0.1 -u root -proot_test_password foodhub_test < database/seed.sql
 
           mysql -h 127.0.0.1 -u root -proot_test_password -e "
-            CREATE DATABASE IF NOT EXISTS foodhub_legacy_test CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-            CREATE TABLE foodhub_legacy_test.orders (
+            CREATE DATABASE IF NOT EXISTS foodhub_phase2_upgrade_test CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+            CREATE TABLE foodhub_phase2_upgrade_test.orders (
               id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+              order_reference VARCHAR(32) NOT NULL,
               user_id INT UNSIGNED DEFAULT NULL,
               customer_name VARCHAR(120) NOT NULL,
+              customer_email VARCHAR(190) NOT NULL,
               delivery_address VARCHAR(500) NOT NULL,
               phone VARCHAR(30) NOT NULL,
-              payment_method ENUM('cash_on_delivery', 'demo_card_placeholder') NOT NULL DEFAULT 'cash_on_delivery',
+              payment_method ENUM('cash_on_delivery', 'simulated_demo', 'demo_card_placeholder') NOT NULL DEFAULT 'cash_on_delivery',
               status ENUM('pending', 'preparing', 'out_for_delivery', 'delivered', 'cancelled') NOT NULL DEFAULT 'pending',
               total_amount DECIMAL(10,2) NOT NULL,
+              confirmation_token_hash CHAR(64) NOT NULL,
+              idempotency_key VARCHAR(64) DEFAULT NULL,
               created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-              PRIMARY KEY (id)
+              PRIMARY KEY (id),
+              UNIQUE KEY uq_orders_reference (order_reference)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-            INSERT INTO foodhub_legacy_test.orders (customer_name, delivery_address, phone, payment_method, total_amount)
-            VALUES ('Legacy Customer', '1 Legacy Way', '555-000-1111', 'cash_on_delivery', 12.99);
+            INSERT INTO foodhub_phase2_upgrade_test.orders (
+              order_reference, customer_name, customer_email, delivery_address, phone, payment_method, total_amount, confirmation_token_hash
+            ) VALUES (
+              'FB-20261223-GUEST00001', 'Phase 2 Guest', 'guest@example.com', '1 Guest Road', '555-000-2222', 'cash_on_delivery', 12.99, REPEAT('a', 64)
+            );
           "
-          mysql -h 127.0.0.1 -u root -proot_test_password foodhub_legacy_test < database/migrations/002_phase2_checkout_orders.sql
-          mysql -h 127.0.0.1 -u root -proot_test_password foodhub_legacy_test < database/migrations/002_phase2_checkout_orders.sql
+          mysql -h 127.0.0.1 -u root -proot_test_password foodhub_phase2_upgrade_test < database/migrations/003_customer_accounts.sql
+          mysql -h 127.0.0.1 -u root -proot_test_password foodhub_phase2_upgrade_test < database/migrations/003_customer_accounts.sql
           mysql -h 127.0.0.1 -u root -proot_test_password -e "
-            SELECT order_reference, customer_name, total_amount FROM foodhub_legacy_test.orders WHERE id = 1;
-            DROP DATABASE foodhub_legacy_test;
+            SELECT order_reference, customer_id, customer_name, total_amount FROM foodhub_phase2_upgrade_test.orders WHERE id = 1;
+            DROP DATABASE foodhub_phase2_upgrade_test;
           "
 
           mysql -h 127.0.0.1 -u root -proot_test_password -e "

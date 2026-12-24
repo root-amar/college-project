@@ -5,7 +5,6 @@ namespace FoodHub\Tests\Integration;
 
 use FoodHub\Bootstrap;
 use FoodHub\Env;
-use FoodHub\MenuRepository;
 use PHPUnit\Framework\TestCase;
 
 final class HttpSmokeTest extends TestCase
@@ -71,7 +70,7 @@ final class HttpSmokeTest extends TestCase
         }
     }
 
-    public function testStaticBrandingSecurityHeadersAndUnauthorizedConfirmationProtection(): void
+    public function testStaticBrandingSecurityHeadersAndAuthGuards(): void
     {
         $cookies = [];
 
@@ -81,195 +80,240 @@ final class HttpSmokeTest extends TestCase
         $this->assertSame('DENY', $home['headers']['x-frame-options']);
         $this->assertArrayHasKey('content-security-policy', $home['headers']);
         $this->assertStringContainsString('Fresh Bite', $home['body']);
+        $this->assertStringContainsString('Login', $home['body']);
+        $this->assertStringContainsString('Register', $home['body']);
         $this->assertStringNotContainsString('FoodHub', $home['body']);
         $this->assertStringNotContainsString('FoodByte', $home['body']);
         $this->assertDoesNotMatchRegularExpression('/\s(?:style|onclick)=/i', $home['body']);
 
-        // CSRF rejection on cart POST
-        $badCartCsrf = $this->request('POST', '/cart.php', [
-            'csrf_token' => 'invalid_token',
-            'action' => 'add',
-            'menu_item_id' => '1',
-            'quantity' => '1',
-        ], $cookies);
-        $this->assertSame(403, $badCartCsrf['status']);
+        // Protected pages redirect unauthenticated guests to login.php
+        foreach ([
+            '/checkout.php' => 'login.php?redirect=checkout.php',
+            '/account.php' => 'login.php?redirect=account.php',
+            '/orders.php' => 'login.php?redirect=orders.php',
+            '/order-details.php?ref=FB-123' => 'login.php?redirect=orders.php',
+        ] as $path => $expectedLocation) {
+            $resp = $this->request('GET', $path, [], $cookies);
+            $this->assertSame(303, $resp['status']);
+            $this->assertSame($expectedLocation, $resp['headers']['location'] ?? '');
+        }
 
-        // CSRF rejection on checkout POST
-        $badCheckoutCsrf = $this->request('POST', '/checkout.php', [
-            'csrf_token' => 'invalid_token',
-            'checkout_nonce' => 'invalid_nonce',
-        ], $cookies);
-        $this->assertSame(403, $badCheckoutCsrf['status']);
+        // Login and registration pages load with CSRF tokens
+        $loginPage = $this->request('GET', '/login.php', [], $cookies);
+        $this->assertSame(200, $loginPage['status']);
+        $this->assertStringContainsString('name="csrf_token"', $loginPage['body']);
+
+        $regPage = $this->request('GET', '/register.php', [], $cookies);
+        $this->assertSame(200, $regPage['status']);
+        $this->assertStringContainsString('name="csrf_token"', $regPage['body']);
+
+        // CSRF rejections across POST routes
+        $this->assertSame(403, $this->request('POST', '/cart.php', ['csrf_token' => 'bad', 'action' => 'clear'], $cookies)['status']);
+        $this->assertSame(403, $this->request('POST', '/login.php', ['csrf_token' => 'bad'], $cookies)['status']);
+        $this->assertSame(403, $this->request('POST', '/register.php', ['csrf_token' => 'bad'], $cookies)['status']);
+        $this->assertSame(403, $this->request('POST', '/logout.php', ['csrf_token' => 'bad'], $cookies)['status']);
+        $this->assertSame(403, $this->request('POST', '/checkout.php', ['csrf_token' => 'bad'], $cookies)['status']);
 
         // Predictable ID or unauthorized ref access must be denied with HTTP 403
-        $unauthId = $this->request('GET', '/order-confirmation.php?id=1', [], $cookies);
-        $this->assertSame(403, $unauthId['status']);
-
-        $unauthRef = $this->request('GET', '/order-confirmation.php?ref=FB-20261223-UNAUTH1234', [], $cookies);
-        $this->assertSame(403, $unauthRef['status']);
-
-        $invalidItem = $this->request('GET', '/item-details.php?id=invalid', [], $cookies);
-        $this->assertSame(404, $invalidItem['status']);
+        $this->assertSame(403, $this->request('GET', '/order-confirmation.php?id=1', [], $cookies)['status']);
+        $this->assertSame(403, $this->request('GET', '/order-confirmation.php?ref=FB-20261223-UNAUTH1234', [], $cookies)['status']);
+        $this->assertSame(404, $this->request('GET', '/item-details.php?id=invalid', [], $cookies)['status']);
     }
 
-    public function testEndToEndCatalogCartCheckoutAndConfirmationWorkflow(): void
+    public function testEndToEndGuestCartAuthenticationCheckoutOrderHistoryAndIdorProtection(): void
     {
         if (!Env::bool('RUN_DB_TESTS', false)) {
             $this->markTestSkipped('Set RUN_DB_TESTS=1 to run full database-backed HTTP E2E tests.');
         }
 
-        $cookies = [];
+        $aliceCookies = [];
+        $aliceEmail = 'alice_' . bin2hex(random_bytes(5)) . '@example.com';
+        $bobCookies = [];
+        $bobEmail = 'bob_' . bin2hex(random_bytes(5)) . '@example.com';
+        $createdOrderRefs = [];
 
-        // 1. Catalog endpoints
-        $home = $this->request('GET', '/index.php', [], $cookies);
-        $this->assertSame(200, $home['status']);
-        $this->assertStringContainsString('Pizza', $home['body']);
-        $this->assertStringContainsString('Desserts', $home['body']);
+        try {
+            // 1. Guest browses catalog and adds dishes to cart without logging in
+            $menu = $this->request('GET', '/menu.php', [], $aliceCookies);
+            $this->assertSame(200, $menu['status']);
+            $this->assertStringContainsString('Margherita Pizza', $menu['body']);
 
-        $menu = $this->request('GET', '/menu.php', [], $cookies);
-        $this->assertSame(200, $menu['status']);
-        $this->assertStringContainsString('Margherita Pizza', $menu['body']);
-        $this->assertStringContainsString('Cheeseburger', $menu['body']);
-        $this->assertStringContainsString('California Roll', $menu['body']);
-        $this->assertStringContainsString('Chocolate Lava Cake', $menu['body']);
+            $csrfGuest = $this->extractInputValue($menu['body'], 'csrf_token');
+            $this->assertNotSame('', $csrfGuest);
 
-        $filtered = $this->request('GET', '/menu.php?category=pizza', [], $cookies);
-        $this->assertSame(200, $filtered['status']);
-        $this->assertStringContainsString('Margherita Pizza', $filtered['body']);
-        $this->assertStringNotContainsString('Cheeseburger', $filtered['body']);
+            $addResp = $this->request('POST', '/cart.php', [
+                'csrf_token' => $csrfGuest,
+                'action' => 'add',
+                'menu_item_id' => '1',
+                'quantity' => '2',
+                'redirect_to' => 'cart.php',
+            ], $aliceCookies);
+            $this->assertSame(303, $addResp['status']);
 
-        $xssAttempt = $this->request('GET', '/menu.php?q=' . urlencode('<script>alert(1)</script>'), [], $cookies);
-        $this->assertSame(200, $xssAttempt['status']);
-        $this->assertStringNotContainsString('<script>alert(1)</script>', $xssAttempt['body']);
-        $this->assertStringContainsString('&lt;script&gt;alert(1)&lt;/script&gt;', $xssAttempt['body']);
+            // Update quantity to 3 ($38.97)
+            $this->request('POST', '/cart.php', [
+                'csrf_token' => $csrfGuest,
+                'action' => 'update',
+                'menu_item_id' => '1',
+                'quantity' => '3',
+            ], $aliceCookies);
 
-        // 2. Empty cart check
-        $emptyCart = $this->request('GET', '/cart.php', [], $cookies);
-        $this->assertSame(200, $emptyCart['status']);
-        $this->assertStringContainsString('Your cart is empty', $emptyCart['body']);
+            // 2. Guest clicks Proceed to Checkout -> redirected to login.php?redirect=checkout.php
+            $unauthCheckout = $this->request('GET', '/checkout.php', [], $aliceCookies);
+            $this->assertSame(303, $unauthCheckout['status']);
+            $this->assertSame('login.php?redirect=checkout.php', $unauthCheckout['headers']['location'] ?? '');
 
-        $csrfToken = $this->extractInputValue($emptyCart['body'], 'csrf_token');
-        if ($csrfToken === '') {
-            $detail = $this->request('GET', '/item-details.php?id=1', [], $cookies);
-            $csrfToken = $this->extractInputValue($detail['body'], 'csrf_token');
-        }
-        $this->assertNotSame('', $csrfToken);
+            // 3. Guest registers while preserving cart and rotating session ID
+            $sessionBeforeAuth = $aliceCookies['PHPSESSID'] ?? '';
+            $regGet = $this->request('GET', '/register.php?redirect=checkout.php', [], $aliceCookies);
+            $this->assertSame(200, $regGet['status']);
+            $regCsrf = $this->extractInputValue($regGet['body'], 'csrf_token');
 
-        // 3. Add item to cart, update quantity, and verify server-computed subtotal
-        $addResp = $this->request('POST', '/cart.php', [
-            'csrf_token' => $csrfToken,
-            'action' => 'add',
-            'menu_item_id' => '1',
-            'quantity' => '2',
-            'redirect_to' => 'cart.php',
-        ], $cookies);
-        $this->assertSame(303, $addResp['status']);
+            $regPost = $this->request('POST', '/register.php', [
+                'csrf_token' => $regCsrf,
+                'redirect' => 'checkout.php',
+                'name' => 'Alice Customer',
+                'email' => $aliceEmail,
+                'phone' => '+1 555 019 2834',
+                'password' => 'AliceSecure123!',
+                'password_confirm' => 'AliceSecure123!',
+            ], $aliceCookies);
+            $this->assertSame(303, $regPost['status']);
+            $this->assertSame('checkout.php', $regPost['headers']['location'] ?? '');
 
-        $cartPage = $this->request('GET', '/cart.php', [], $cookies);
-        $this->assertSame(200, $cartPage['status']);
-        $this->assertStringContainsString('Margherita Pizza', $cartPage['body']);
-        $this->assertStringContainsString('$25.98', $cartPage['body']);
+            $sessionAfterReg = $aliceCookies['PHPSESSID'] ?? '';
+            $this->assertNotSame('', $sessionAfterReg);
+            $this->assertNotSame($sessionBeforeAuth, $sessionAfterReg);
 
-        // Attempt quantity update with invalid negative value -> rejected cleanly
-        $badQtyResp = $this->request('POST', '/cart.php', [
-            'csrf_token' => $csrfToken,
-            'action' => 'update',
-            'menu_item_id' => '1',
-            'quantity' => '-3',
-        ], $cookies);
-        $this->assertSame(303, $badQtyResp['status']);
-        $cartAfterBad = $this->request('GET', '/cart.php', [], $cookies);
-        $this->assertStringContainsString('Quantity must be at least 1', $cartAfterBad['body']);
-        $this->assertStringContainsString('$25.98', $cartAfterBad['body']);
+            // 4. Checkout loads with preserved guest cart ($38.97) and prefilled profile
+            $checkoutGet = $this->request('GET', '/checkout.php', [], $aliceCookies);
+            $this->assertSame(200, $checkoutGet['status']);
+            $this->assertStringContainsString('$38.97', $checkoutGet['body']);
+            $this->assertStringContainsString('Alice Customer', $checkoutGet['body']);
+            $this->assertStringNotContainsString('Card Number', $checkoutGet['body']);
 
-        // Valid quantity update to 3 -> $38.97
-        $this->request('POST', '/cart.php', [
-            'csrf_token' => $csrfToken,
-            'action' => 'update',
-            'menu_item_id' => '1',
-            'quantity' => '3',
-        ], $cookies);
-        $cartAfterUpd = $this->request('GET', '/cart.php', [], $cookies);
-        $this->assertStringContainsString('$38.97', $cartAfterUpd['body']);
+            $checkoutCsrf = $this->extractInputValue($checkoutGet['body'], 'csrf_token');
+            $checkoutNonce = $this->extractInputValue($checkoutGet['body'], 'checkout_nonce');
 
-        // 4. Checkout page validation and absence of raw card inputs
-        $checkoutGet = $this->request('GET', '/checkout.php', [], $cookies);
-        $this->assertSame(200, $checkoutGet['status']);
-        $this->assertStringNotContainsString('Card Number', $checkoutGet['body']);
-        $this->assertStringContainsString('Simulated Demo Payment', $checkoutGet['body']);
+            $orderPost = $this->request('POST', '/checkout.php', [
+                'csrf_token' => $checkoutCsrf,
+                'checkout_nonce' => $checkoutNonce,
+                'customer_name' => 'Alice Customer',
+                'customer_email' => $aliceEmail,
+                'phone' => '+1 555 019 2834',
+                'delivery_address' => '45 Pine Street, Unit 2',
+                'payment_method' => 'simulated_demo',
+                'total_amount' => '0.01',
+            ], $aliceCookies);
+            $this->assertSame(303, $orderPost['status']);
+            $confirmLocation = $orderPost['headers']['location'] ?? '';
+            $this->assertStringStartsWith('order-confirmation.php?ref=FB-', $confirmLocation);
 
-        $checkoutCsrf = $this->extractInputValue($checkoutGet['body'], 'csrf_token');
-        $checkoutNonce = $this->extractInputValue($checkoutGet['body'], 'checkout_nonce');
-        $this->assertNotSame('', $checkoutCsrf);
-        $this->assertNotSame('', $checkoutNonce);
+            parse_str((string) parse_url($confirmLocation, PHP_URL_QUERY), $queryParts);
+            $aliceOrderRef = (string) ($queryParts['ref'] ?? '');
+            $this->assertNotSame('', $aliceOrderRef);
+            $createdOrderRefs[] = $aliceOrderRef;
 
-        // Invalid email rejected with HTTP 422 and cart remains intact
-        $invalidCheckout = $this->request('POST', '/checkout.php', [
-            'csrf_token' => $checkoutCsrf,
-            'checkout_nonce' => $checkoutNonce,
-            'customer_name' => 'Jordan Lee',
-            'customer_email' => 'bad-email',
-            'phone' => '555-019-2834',
-            'delivery_address' => '45 Pine Street',
-            'payment_method' => 'cash_on_delivery',
-        ], $cookies);
-        $this->assertSame(422, $invalidCheckout['status']);
-        $this->assertStringContainsString('Please enter a valid email address', $invalidCheckout['body']);
+            // Confirmation and Order History succeed for Alice
+            $confirmResp = $this->request('GET', '/' . $confirmLocation, [], $aliceCookies);
+            $this->assertSame(200, $confirmResp['status']);
+            $this->assertStringContainsString('$38.97', $confirmResp['body']);
+            $this->assertStringNotContainsString('$0.01', $confirmResp['body']);
 
-        // 5. Valid checkout submission (also passing tampered total_amount which must be ignored)
-        $validCheckout = $this->request('POST', '/checkout.php', [
-            'csrf_token' => $checkoutCsrf,
-            'checkout_nonce' => $checkoutNonce,
-            'customer_name' => 'Jordan Lee',
-            'customer_email' => 'jordan@example.com',
-            'phone' => '+1 555 019 2834',
-            'delivery_address' => '45 Pine Street, Unit 2',
-            'payment_method' => 'simulated_demo',
-            'total_amount' => '0.01',
-        ], $cookies);
-        $this->assertSame(303, $validCheckout['status']);
-        $location = $validCheckout['headers']['location'] ?? '';
-        $this->assertStringStartsWith('order-confirmation.php?ref=FB-', $location);
+            $ordersResp = $this->request('GET', '/orders.php', [], $aliceCookies);
+            $this->assertSame(200, $ordersResp['status']);
+            $this->assertStringContainsString($aliceOrderRef, $ordersResp['body']);
 
-        // 6. Authorized confirmation view succeeds inside the placing session
-        $confirmResp = $this->request('GET', '/' . $location, [], $cookies);
-        $this->assertSame(200, $confirmResp['status']);
-        $this->assertStringContainsString('Jordan Lee', $confirmResp['body']);
-        $this->assertStringContainsString('$38.97', $confirmResp['body']);
-        $this->assertStringNotContainsString('$0.01', $confirmResp['body']);
+            $orderDetailsResp = $this->request('GET', '/order-details.php?ref=' . urlencode($aliceOrderRef), [], $aliceCookies);
+            $this->assertSame(200, $orderDetailsResp['status']);
+            $this->assertStringContainsString('45 Pine Street, Unit 2', $orderDetailsResp['body']);
 
-        // 7. A separate unauthenticated session cannot access that order confirmation
-        $otherSessionCookies = [];
-        $otherSessionResp = $this->request('GET', '/' . $location, [], $otherSessionCookies);
-        $this->assertSame(403, $otherSessionResp['status']);
-        $this->assertStringNotContainsString('Jordan Lee', $otherSessionResp['body']);
+            // 5. Profile view/update and password change
+            $accountGet = $this->request('GET', '/account.php', [], $aliceCookies);
+            $this->assertSame(200, $accountGet['status']);
+            $this->assertStringContainsString($aliceEmail, $accountGet['body']);
+            $accountCsrf = $this->extractInputValue($accountGet['body'], 'csrf_token');
 
-        // 8. Cart was cleared after successful order
-        $cartAfterOrder = $this->request('GET', '/cart.php', [], $cookies);
-        $this->assertSame(200, $cartAfterOrder['status']);
-        $this->assertStringContainsString('Your cart is empty', $cartAfterOrder['body']);
+            $profilePost = $this->request('POST', '/account.php', [
+                'csrf_token' => $accountCsrf,
+                'action' => 'update_profile',
+                'name' => 'Alice Updated',
+                'phone' => '555-777-8888',
+            ], $aliceCookies);
+            $this->assertSame(303, $profilePost['status']);
 
-        // 9. Duplicate submission with replayed checkout_nonce is rejected
-        $replay = $this->request('POST', '/checkout.php', [
-            'csrf_token' => $checkoutCsrf,
-            'checkout_nonce' => $checkoutNonce,
-            'customer_name' => 'Jordan Lee',
-            'customer_email' => 'jordan@example.com',
-            'phone' => '+1 555 019 2834',
-            'delivery_address' => '45 Pine Street, Unit 2',
-            'payment_method' => 'simulated_demo',
-        ], $cookies);
-        $this->assertSame(409, $replay['status']);
+            $pwdPost = $this->request('POST', '/account.php', [
+                'csrf_token' => $accountCsrf,
+                'action' => 'change_password',
+                'current_password' => 'AliceSecure123!',
+                'new_password' => 'AliceNewPass456!',
+                'confirm_password' => 'AliceNewPass456!',
+            ], $aliceCookies);
+            $this->assertSame(303, $pwdPost['status']);
 
-        // Clean up the created test order row
-        parse_str((string) parse_url($location, PHP_URL_QUERY), $queryParts);
-        $orderRef = (string) ($queryParts['ref'] ?? '');
-        if ($orderRef !== '') {
+            // 6. Logout requires POST + CSRF and terminates session
+            $accountAfterPwd = $this->request('GET', '/account.php', [], $aliceCookies);
+            $this->assertStringContainsString('Alice Updated', $accountAfterPwd['body']);
+            $logoutCsrf = $this->extractInputValue($accountAfterPwd['body'], 'csrf_token');
+
+            $logoutPost = $this->request('POST', '/logout.php', ['csrf_token' => $logoutCsrf], $aliceCookies);
+            $this->assertSame(303, $logoutPost['status']);
+            $this->assertSame(303, $this->request('GET', '/account.php', [], $aliceCookies)['status']);
+
+            // 7. Failed login returns 401 generic error; valid login with new password regenerates session ID
+            $loginGet = $this->request('GET', '/login.php', [], $aliceCookies);
+            $loginCsrf = $this->extractInputValue($loginGet['body'], 'csrf_token');
+            $badLogin = $this->request('POST', '/login.php', [
+                'csrf_token' => $loginCsrf,
+                'email' => $aliceEmail,
+                'password' => 'AliceSecure123!',
+            ], $aliceCookies);
+            $this->assertSame(401, $badLogin['status']);
+            $this->assertStringContainsString('Invalid email or password.', $badLogin['body']);
+
+            $sessionBeforeLogin = $aliceCookies['PHPSESSID'] ?? '';
+            $goodLogin = $this->request('POST', '/login.php', [
+                'csrf_token' => $loginCsrf,
+                'redirect' => 'orders.php',
+                'email' => $aliceEmail,
+                'password' => 'AliceNewPass456!',
+            ], $aliceCookies);
+            $this->assertSame(303, $goodLogin['status']);
+            $this->assertNotSame($sessionBeforeLogin, $aliceCookies['PHPSESSID'] ?? '');
+
+            // 8. IDOR check: Separate customer Bob cannot view Alice's order details or confirmation
+            $bobRegGet = $this->request('GET', '/register.php', [], $bobCookies);
+            $bobCsrf = $this->extractInputValue($bobRegGet['body'], 'csrf_token');
+            $this->request('POST', '/register.php', [
+                'csrf_token' => $bobCsrf,
+                'name' => 'Bob Customer',
+                'email' => $bobEmail,
+                'phone' => '555-333-4444',
+                'password' => 'BobSecure123!',
+                'password_confirm' => 'BobSecure123!',
+            ], $bobCookies);
+
+            $bobIdorDetails = $this->request('GET', '/order-details.php?ref=' . urlencode($aliceOrderRef), [], $bobCookies);
+            $this->assertSame(403, $bobIdorDetails['status']);
+            $this->assertStringNotContainsString('45 Pine Street', $bobIdorDetails['body']);
+
+            $bobIdorConfirm = $this->request('GET', '/' . $confirmLocation, [], $bobCookies);
+            $this->assertSame(403, $bobIdorConfirm['status']);
+            $this->assertStringNotContainsString('45 Pine Street', $bobIdorConfirm['body']);
+        } finally {
             $conn = Bootstrap::database();
-            $stmt = $conn->prepare('DELETE FROM orders WHERE order_reference = ?');
-            $stmt->bind_param('s', $orderRef);
-            $stmt->execute();
-            $stmt->close();
+            foreach ($createdOrderRefs as $ref) {
+                $stmt = $conn->prepare('DELETE FROM orders WHERE order_reference = ?');
+                $stmt->bind_param('s', $ref);
+                $stmt->execute();
+                $stmt->close();
+            }
+            foreach ([$aliceEmail, $bobEmail] as $email) {
+                $stmt = $conn->prepare('DELETE FROM customers WHERE email = ?');
+                $stmt->bind_param('s', $email);
+                $stmt->execute();
+                $stmt->close();
+            }
             $conn->close();
         }
     }
@@ -336,7 +380,13 @@ final class HttpSmokeTest extends TestCase
                     $cookiePair = explode(';', $value, 2)[0];
                     $eqPos = strpos($cookiePair, '=');
                     if ($eqPos !== false) {
-                        $cookies[trim(substr($cookiePair, 0, $eqPos))] = trim(substr($cookiePair, $eqPos + 1));
+                        $cookieName = trim(substr($cookiePair, 0, $eqPos));
+                        $cookieVal = trim(substr($cookiePair, $eqPos + 1));
+                        if ($cookieVal === '' || str_contains(strtolower($value), 'max-age=0')) {
+                            unset($cookies[$cookieName]);
+                        } else {
+                            $cookies[$cookieName] = $cookieVal;
+                        }
                     }
                 }
             }

@@ -24,35 +24,21 @@ final class CheckoutValidator
     public static function validate(array $input): array
     {
         $customerName = trim((string) ($input['customer_name'] ?? ''));
-        $customerEmail = trim((string) ($input['customer_email'] ?? ''));
+        $customerEmail = mb_strtolower(trim((string) ($input['customer_email'] ?? '')));
         $phone = trim((string) ($input['phone'] ?? ''));
         $deliveryAddress = trim((string) ($input['delivery_address'] ?? ''));
         $paymentMethod = trim((string) ($input['payment_method'] ?? ''));
 
         $errors = [];
 
-        $nameLen = mb_strlen($customerName);
-        if ($customerName === '') {
-            $errors['customer_name'] = 'Please enter your full name.';
-        } elseif ($nameLen < 2 || $nameLen > 120) {
-            $errors['customer_name'] = 'Full name must be between 2 and 120 characters.';
+        if (($err = CustomerValidator::validateName($customerName)) !== null) {
+            $errors['customer_name'] = $err;
         }
-
-        if ($customerEmail === '') {
-            $errors['customer_email'] = 'Please enter your email address.';
-        } elseif (mb_strlen($customerEmail) > 190 || filter_var($customerEmail, FILTER_VALIDATE_EMAIL) === false) {
-            $errors['customer_email'] = 'Please enter a valid email address.';
+        if (($err = CustomerValidator::validateEmail($customerEmail)) !== null) {
+            $errors['customer_email'] = $err;
         }
-
-        $digitsOnly = preg_replace('/\D/', '', $phone) ?? '';
-        if ($phone === '') {
-            $errors['phone'] = 'Please enter your phone number.';
-        } elseif (
-            !preg_match('/^[0-9+\-\s()]{7,30}$/', $phone)
-            || strlen($digitsOnly) < 7
-            || strlen($digitsOnly) > 15
-        ) {
-            $errors['phone'] = 'Please enter a valid phone number (7 to 15 digits).';
+        if (($err = CustomerValidator::validatePhone($phone)) !== null) {
+            $errors['phone'] = $err;
         }
 
         $addrLen = mb_strlen($deliveryAddress);

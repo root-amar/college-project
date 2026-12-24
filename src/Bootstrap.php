@@ -10,6 +10,8 @@ require_once __DIR__ . '/Security.php';
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/MenuRepository.php';
 require_once __DIR__ . '/CartService.php';
+require_once __DIR__ . '/CustomerValidator.php';
+require_once __DIR__ . '/CustomerService.php';
 require_once __DIR__ . '/CheckoutValidator.php';
 require_once __DIR__ . '/DuplicateOrderException.php';
 require_once __DIR__ . '/OrderService.php';

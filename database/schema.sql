@@ -17,6 +17,18 @@ CREATE TABLE IF NOT EXISTS `categories` (
   KEY `idx_categories_sort` (`sort_order`, `name`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS `customers` (
+  `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `name` VARCHAR(120) NOT NULL,
+  `email` VARCHAR(190) NOT NULL,
+  `phone` VARCHAR(30) NOT NULL,
+  `password_hash` VARCHAR(255) NOT NULL,
+  `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_customers_email` (`email`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS `users` (
   `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
   `name` VARCHAR(120) NOT NULL,
@@ -52,6 +64,7 @@ CREATE TABLE IF NOT EXISTS `orders` (
   `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
   `order_reference` VARCHAR(32) NOT NULL,
   `user_id` INT UNSIGNED DEFAULT NULL,
+  `customer_id` INT UNSIGNED DEFAULT NULL,
   `customer_name` VARCHAR(120) NOT NULL,
   `customer_email` VARCHAR(190) NOT NULL,
   `delivery_address` VARCHAR(500) NOT NULL,
@@ -66,9 +79,13 @@ CREATE TABLE IF NOT EXISTS `orders` (
   UNIQUE KEY `uq_orders_reference` (`order_reference`),
   UNIQUE KEY `uq_orders_idempotency_key` (`idempotency_key`),
   KEY `idx_orders_user_created` (`user_id`, `created_at`),
+  KEY `idx_orders_customer_created` (`customer_id`, `created_at`),
   KEY `idx_orders_status` (`status`),
   CONSTRAINT `fk_orders_user`
     FOREIGN KEY (`user_id`) REFERENCES `users` (`id`)
+    ON DELETE SET NULL ON UPDATE CASCADE,
+  CONSTRAINT `fk_orders_customer`
+    FOREIGN KEY (`customer_id`) REFERENCES `customers` (`id`)
     ON DELETE SET NULL ON UPDATE CASCADE,
   CONSTRAINT `chk_orders_total` CHECK (`total_amount` >= 0)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

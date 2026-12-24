@@ -5,7 +5,7 @@ namespace FoodHub;
 
 /**
  * Security primitives for HTML escaping, CSRF tokens, session hardening,
- * single-use checkout nonces, redirect sanitization, and confirmation authorization.
+ * customer authentication state, single-use checkout nonces, and confirmation authorization.
  */
 final class Security
 {
@@ -13,6 +13,9 @@ final class Security
     private const CHECKOUT_NONCE_KEY = '_foodhub_checkout_nonce';
     private const FLASH_SESSION_KEY = '_foodhub_flashes';
     private const AUTHORIZED_ORDERS_KEY = '_foodhub_authorized_orders';
+    private const CUSTOMER_ID_KEY = '_foodhub_customer_id';
+    private const CUSTOMER_NAME_KEY = '_foodhub_customer_name';
+    private const CUSTOMER_EMAIL_KEY = '_foodhub_customer_email';
 
     private const ALLOWED_INTERNAL_PAGES = [
         'index.php',
@@ -20,6 +23,11 @@ final class Security
         'item-details.php',
         'cart.php',
         'checkout.php',
+        'login.php',
+        'register.php',
+        'account.php',
+        'orders.php',
+        'order-details.php',
     ];
 
     public static function e(?string $value): string
@@ -71,6 +79,13 @@ final class Security
         session_start();
     }
 
+    public static function regenerateSession(): void
+    {
+        if (PHP_SAPI !== 'cli' && session_status() === PHP_SESSION_ACTIVE) {
+            session_regenerate_id(true);
+        }
+    }
+
     public static function csrfToken(): string
     {
         self::ensureSessionBucket();
@@ -85,6 +100,13 @@ final class Security
         return $token;
     }
 
+    public static function rotateCsrfToken(): string
+    {
+        self::ensureSessionBucket();
+        unset($_SESSION[self::CSRF_SESSION_KEY]);
+        return self::csrfToken();
+    }
+
     public static function verifyCsrfToken(?string $submittedToken): bool
     {
         if (!is_string($submittedToken) || $submittedToken === '') {
@@ -97,6 +119,72 @@ final class Security
         }
 
         return hash_equals($expected, $submittedToken);
+    }
+
+    public static function loginCustomer(int $customerId, string $name, string $email): void
+    {
+        self::ensureSessionBucket();
+        self::regenerateSession();
+
+        $_SESSION[self::CUSTOMER_ID_KEY] = $customerId;
+        $_SESSION[self::CUSTOMER_NAME_KEY] = $name;
+        $_SESSION[self::CUSTOMER_EMAIL_KEY] = $email;
+
+        self::rotateCsrfToken();
+        self::consumeCheckoutNonce();
+    }
+
+    public static function updateAuthenticatedCustomerName(string $name): void
+    {
+        self::ensureSessionBucket();
+        if (self::authenticatedCustomerId() !== null) {
+            $_SESSION[self::CUSTOMER_NAME_KEY] = $name;
+        }
+    }
+
+    public static function authenticatedCustomerId(): ?int
+    {
+        if (!isset($_SESSION[self::CUSTOMER_ID_KEY])) {
+            return null;
+        }
+
+        $id = (int) $_SESSION[self::CUSTOMER_ID_KEY];
+        return $id > 0 ? $id : null;
+    }
+
+    /**
+     * @return array{id:int,name:string,email:string}|null
+     */
+    public static function authenticatedCustomer(): ?array
+    {
+        $id = self::authenticatedCustomerId();
+        if ($id === null) {
+            return null;
+        }
+
+        return [
+            'id' => $id,
+            'name' => (string) ($_SESSION[self::CUSTOMER_NAME_KEY] ?? ''),
+            'email' => (string) ($_SESSION[self::CUSTOMER_EMAIL_KEY] ?? ''),
+        ];
+    }
+
+    public static function logoutCustomer(): void
+    {
+        $_SESSION = [];
+
+        if (PHP_SAPI !== 'cli' && session_status() === PHP_SESSION_ACTIVE) {
+            $params = session_get_cookie_params();
+            setcookie(session_name(), '', [
+                'expires' => time() - 42000,
+                'path' => $params['path'] ?: '/',
+                'domain' => $params['domain'] ?? '',
+                'secure' => (bool) ($params['secure'] ?? false),
+                'httponly' => true,
+                'samesite' => $params['samesite'] ?? 'Lax',
+            ]);
+            session_destroy();
+        }
     }
 
     public static function checkoutNonce(): string

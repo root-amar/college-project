@@ -10,7 +10,7 @@ use RuntimeException;
 use Throwable;
 
 /**
- * Transactional order creation and authorized confirmation retrieval using mysqli.
+ * Transactional order creation, customer order history, and authorized retrieval using mysqli.
  */
 final class OrderService
 {
@@ -29,6 +29,7 @@ final class OrderService
      * @return array{
      *   order_id:int,
      *   order_reference:string,
+     *   customer_id:?int,
      *   confirmation_token:string,
      *   confirmation_token_hash:string,
      *   total_amount:string,
@@ -40,7 +41,8 @@ final class OrderService
         array $customerData,
         array $rawCart,
         string $idempotencyKey,
-        ?callable $beforeCommitHook = null
+        ?callable $beforeCommitHook = null,
+        ?int $customerId = null
     ): array {
         if ($rawCart === []) {
             throw new InvalidArgumentException('Cannot place an order with an empty cart.');
@@ -57,6 +59,7 @@ final class OrderService
         }
 
         $cleanIdempotencyKey = trim($idempotencyKey) !== '' ? trim($idempotencyKey) : null;
+        $cleanCustomerId = ($customerId !== null && $customerId > 0) ? $customerId : null;
 
         $this->conn->begin_transaction();
 
@@ -92,15 +95,16 @@ final class OrderService
             $status = 'pending';
 
             $orderSql = 'INSERT INTO orders (
-                            order_reference, user_id, customer_name, customer_email,
+                            order_reference, user_id, customer_id, customer_name, customer_email,
                             delivery_address, phone, payment_method, status,
                             total_amount, confirmation_token_hash, idempotency_key
-                        ) VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)';
+                        ) VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)';
 
             $orderStmt = $this->conn->prepare($orderSql);
             $orderStmt->bind_param(
-                'ssssssssss',
+                'sisssssssss',
                 $orderReference,
+                $cleanCustomerId,
                 $customerData['customer_name'],
                 $customerData['customer_email'],
                 $customerData['delivery_address'],
@@ -150,6 +154,7 @@ final class OrderService
             return [
                 'order_id' => $orderId,
                 'order_reference' => $orderReference,
+                'customer_id' => $cleanCustomerId,
                 'confirmation_token' => $confirmationToken,
                 'confirmation_token_hash' => $confirmationTokenHash,
                 'total_amount' => $totalAmount,
@@ -172,10 +177,12 @@ final class OrderService
     }
 
     /**
-     * Retrieve order details only when the caller holds the matching confirmation token hash.
+     * Retrieve order details when the caller holds the matching confirmation token hash.
+     * For orders owned by a customer, rejects access if a different customer is currently logged in.
      *
      * @return array{
      *   order_reference:string,
+     *   customer_id:?int,
      *   customer_name:string,
      *   customer_email:string,
      *   delivery_address:string,
@@ -187,14 +194,17 @@ final class OrderService
      *   items:list<array{item_name_snapshot:string,unit_price:string,quantity:int,line_total:string}>
      * }|null
      */
-    public function getAuthorizedOrder(string $orderReference, string $expectedTokenHash): ?array
-    {
+    public function getAuthorizedOrder(
+        string $orderReference,
+        string $expectedTokenHash,
+        ?int $authenticatedCustomerId = null
+    ): ?array {
         $cleanRef = trim($orderReference);
         if ($cleanRef === '' || strlen($expectedTokenHash) !== 64) {
             return null;
         }
 
-        $orderSql = 'SELECT id, order_reference, customer_name, customer_email, delivery_address,
+        $orderSql = 'SELECT id, order_reference, customer_id, customer_name, customer_email, delivery_address,
                             phone, payment_method, status, total_amount, confirmation_token_hash, created_at
                      FROM orders
                      WHERE order_reference = ?
@@ -211,11 +221,117 @@ final class OrderService
             return null;
         }
 
+        $orderOwnerId = $orderRow['customer_id'] !== null ? (int) $orderRow['customer_id'] : null;
+        if ($orderOwnerId !== null && $authenticatedCustomerId !== null && $orderOwnerId !== $authenticatedCustomerId) {
+            return null;
+        }
+
         $storedHash = (string) ($orderRow['confirmation_token_hash'] ?? '');
         if (strlen($storedHash) !== 64 || !hash_equals($storedHash, $expectedTokenHash)) {
             return null;
         }
 
+        return $this->hydrateOrderWithItems($orderRow);
+    }
+
+    /**
+     * List orders owned strictly by the authenticated customer (guest orders with NULL customer_id are excluded).
+     *
+     * @return list<array{order_reference:string,total_amount:string,payment_method:string,status:string,created_at:string}>
+     */
+    public function getOrdersForCustomer(int $customerId): array
+    {
+        if ($customerId <= 0) {
+            return [];
+        }
+
+        $sql = 'SELECT order_reference, total_amount, payment_method, status, created_at
+                FROM orders
+                WHERE customer_id = ?
+                ORDER BY created_at DESC, id DESC';
+
+        $stmt = $this->conn->prepare($sql);
+        $stmt->bind_param('i', $customerId);
+        $stmt->execute();
+        $result = $stmt->get_result();
+
+        $orders = [];
+        while ($row = $result->fetch_assoc()) {
+            $orders[] = [
+                'order_reference' => (string) $row['order_reference'],
+                'total_amount' => number_format((float) $row['total_amount'], 2, '.', ''),
+                'payment_method' => (string) $row['payment_method'],
+                'status' => (string) $row['status'],
+                'created_at' => (string) $row['created_at'],
+            ];
+        }
+        $stmt->close();
+
+        return $orders;
+    }
+
+    /**
+     * Fetch a single order only when strictly owned by $customerId (enforces IDOR protection).
+     *
+     * @return array{
+     *   order_reference:string,
+     *   customer_id:?int,
+     *   customer_name:string,
+     *   customer_email:string,
+     *   delivery_address:string,
+     *   phone:string,
+     *   payment_method:string,
+     *   status:string,
+     *   total_amount:string,
+     *   created_at:string,
+     *   items:list<array{item_name_snapshot:string,unit_price:string,quantity:int,line_total:string}>
+     * }|null
+     */
+    public function getCustomerOrderByReference(int $customerId, string $orderReference): ?array
+    {
+        $cleanRef = trim($orderReference);
+        if ($customerId <= 0 || $cleanRef === '') {
+            return null;
+        }
+
+        $sql = 'SELECT id, order_reference, customer_id, customer_name, customer_email, delivery_address,
+                       phone, payment_method, status, total_amount, created_at
+                FROM orders
+                WHERE order_reference = ? AND customer_id = ?
+                LIMIT 1';
+
+        $stmt = $this->conn->prepare($sql);
+        $stmt->bind_param('si', $cleanRef, $customerId);
+        $stmt->execute();
+        $result = $stmt->get_result();
+        $orderRow = $result->fetch_assoc();
+        $stmt->close();
+
+        if (!is_array($orderRow)) {
+            return null;
+        }
+
+        return $this->hydrateOrderWithItems($orderRow);
+    }
+
+    /**
+     * @param array<string,mixed> $orderRow
+     * @return array{
+     *   order_reference:string,
+     *   customer_id:?int,
+     *   customer_name:string,
+     *   customer_email:string,
+     *   delivery_address:string,
+     *   phone:string,
+     *   payment_method:string,
+     *   status:string,
+     *   total_amount:string,
+     *   created_at:string,
+     *   items:list<array{item_name_snapshot:string,unit_price:string,quantity:int,line_total:string}>
+     * }
+     */
+    private function hydrateOrderWithItems(array $orderRow): array
+    {
         $orderId = (int) $orderRow['id'];
         $itemsSql = 'SELECT item_name_snapshot, unit_price, quantity, line_total
                      FROM order_items
@@ -239,6 +355,7 @@ final class OrderService
 
         return [
             'order_reference' => (string) $orderRow['order_reference'],
+            'customer_id' => $orderRow['customer_id'] !== null ? (int) $orderRow['customer_id'] : null,
             'customer_name' => (string) $orderRow['customer_name'],
             'customer_email' => (string) $orderRow['customer_email'],
             'delivery_address' => (string) $orderRow['delivery_address'],

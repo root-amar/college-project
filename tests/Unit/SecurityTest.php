@@ -39,6 +39,34 @@ final class SecurityTest extends TestCase
         $this->assertFalse(Security::verifyCsrfToken(str_repeat('0', 64)));
     }
 
+    public function testCustomerSessionStateAndLogoutLifecycle(): void
+    {
+        $this->assertNull(Security::authenticatedCustomerId());
+        $this->assertNull(Security::authenticatedCustomer());
+
+        $preAuthCsrf = Security::csrfToken();
+        $_SESSION['_foodhub_cart'] = [1 => 2];
+
+        Security::loginCustomer(42, 'Alex Rivera', 'alex@example.com');
+
+        $this->assertSame(42, Security::authenticatedCustomerId());
+        $this->assertSame([
+            'id' => 42,
+            'name' => 'Alex Rivera',
+            'email' => 'alex@example.com',
+        ], Security::authenticatedCustomer());
+        // Guest cart preserved across login and CSRF token rotated
+        $this->assertSame([1 => 2], $_SESSION['_foodhub_cart']);
+        $this->assertNotSame($preAuthCsrf, Security::csrfToken());
+
+        Security::updateAuthenticatedCustomerName('Alex R.');
+        $this->assertSame('Alex R.', Security::authenticatedCustomer()['name'] ?? null);
+
+        Security::logoutCustomer();
+        $this->assertNull(Security::authenticatedCustomerId());
+        $this->assertSame([], $_SESSION);
+    }
+
     public function testCheckoutNonceLifecyclePreventsReuse(): void
     {
         $nonce = Security::checkoutNonce();
@@ -70,6 +98,7 @@ final class SecurityTest extends TestCase
     public function testSanitizesInternalRedirectsAndRejectsExternalUrls(): void
     {
         $this->assertSame('menu.php?category=pizza', Security::sanitizeInternalRedirect('menu.php?category=pizza'));
+        $this->assertSame('checkout.php', Security::sanitizeInternalRedirect('checkout.php'));
         $this->assertSame('item-details.php?id=1', Security::sanitizeInternalRedirect('/item-details.php?id=1'));
         $this->assertSame('cart.php', Security::sanitizeInternalRedirect('https://evil.example/phish'));
         $this->assertSame('cart.php', Security::sanitizeInternalRedirect('//evil.example/phish'));

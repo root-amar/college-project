@@ -123,9 +123,27 @@ a {
 }
 
 .nav-links a:hover,
-.nav-links a[aria-current="page"] {
+.nav-links a[aria-current="page"],
+.nav-link-btn:hover {
     color: var(--primary-color);
     border-bottom-color: var(--primary-color);
+}
+
+.nav-logout-form {
+    display: inline-flex;
+    margin: 0;
+}
+
+.nav-link-btn {
+    background: transparent;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    padding: 0.25rem 0;
+    font: inherit;
+    font-weight: 600;
+    color: var(--text-color);
+    cursor: pointer;
+    transition: color 0.15s ease, border-color 0.15s ease;
 }
 
 .nav-cart-badge {
@@ -416,9 +434,42 @@ a {
     margin: 0 auto;
 }
 
-.checkout-wrapper {
+.auth-wrapper {
+    max-width: 540px;
+    margin: 0 auto;
+}
+
+.checkout-wrapper,
+.account-wrapper {
     max-width: 1020px;
     margin: 0 auto;
+}
+
+.account-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+    gap: 1.5rem;
+    align-items: start;
+}
+
+.auth-switch {
+    margin-top: 0.5rem;
+    font-size: 0.95rem;
+    color: var(--muted-text);
+}
+
+.auth-switch a {
+    color: var(--primary-color);
+    font-weight: 600;
+    text-decoration: none;
+}
+
+.auth-switch a:hover {
+    text-decoration: underline;
+}
+
+.mb-lg {
+    margin-bottom: 1.5rem;
 }
 
 .item-detail-card,

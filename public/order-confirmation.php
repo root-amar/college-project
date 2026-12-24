@@ -14,6 +14,7 @@ $activePage = '';
 
 $orderReference = trim((string) ($_GET['ref'] ?? ''));
 $tokenHash = Security::getAuthorizedOrderTokenHash($orderReference);
+$authenticatedCustomerId = Security::authenticatedCustomerId();
 
 $order = null;
 $dbUnavailable = false;
@@ -26,7 +27,7 @@ if ($orderReference === '' || $tokenHash === null) {
     try {
         $conn = Bootstrap::database();
         $service = new OrderService($conn, new MenuRepository($conn));
-        $order = $service->getAuthorizedOrder($orderReference, $tokenHash);
+        $order = $service->getAuthorizedOrder($orderReference, $tokenHash, $authenticatedCustomerId);
         if ($order === null) {
             $unauthorized = true;
             http_response_code(403);
@@ -128,8 +129,11 @@ require dirname(__DIR__) . '/templates/header.php';
                     <span class="price"><?= e(MenuRepository::formatPrice($order['total_amount'])) ?></span>
                 </div>
 
-                <div>
+                <div class="menu-card-actions">
                     <a href="menu.php" class="btn btn-primary btn-sm">Order More Food</a>
+                    <?php if ($authenticatedCustomerId !== null): ?>
+                        <a href="orders.php" class="btn btn-secondary btn-sm">View Order History</a>
+                    <?php endif; ?>
                 </div>
             </article>
         <?php endif; ?>

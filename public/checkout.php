@@ -4,6 +4,7 @@ declare(strict_types=1);
 use FoodHub\Bootstrap;
 use FoodHub\CartService;
 use FoodHub\CheckoutValidator;
+use FoodHub\CustomerService;
 use FoodHub\DuplicateOrderException;
 use FoodHub\MenuRepository;
 use FoodHub\OrderService;
@@ -11,6 +12,35 @@ use FoodHub\Security;
 
 require_once dirname(__DIR__) . '/src/Bootstrap.php';
 Bootstrap::init();
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $submittedCsrf = $_POST['csrf_token'] ?? null;
+    if (!Security::verifyCsrfToken(is_string($submittedCsrf) ? $submittedCsrf : null)) {
+        http_response_code(403);
+        $pageTitle = 'Checkout | Fresh Bite';
+        $activePage = 'checkout';
+        require dirname(__DIR__) . '/templates/header.php';
+        ?>
+        <section class="section">
+            <div class="container detail-wrapper">
+                <div class="alert alert-error" role="alert">
+                    Security verification failed for your checkout request. Please return to checkout and try again.
+                </div>
+                <a href="checkout.php" class="btn btn-primary btn-sm">Return to Checkout</a>
+            </div>
+        </section>
+        <?php
+        require dirname(__DIR__) . '/templates/footer.php';
+        exit;
+    }
+}
+
+$customerId = Security::authenticatedCustomerId();
+if ($customerId === null) {
+    Security::flash('info', 'Please sign in or register to proceed with Fresh Bite checkout. Your cart has been saved.');
+    header('Location: login.php?redirect=checkout.php', true, 303);
+    exit;
+}
 
 $pageTitle = 'Checkout | Fresh Bite';
 $activePage = 'checkout';
@@ -44,6 +74,21 @@ try {
     $menuRepo = new MenuRepository($conn);
     $cartService = new CartService($menuRepo);
     $orderService = new OrderService($conn, $menuRepo);
+    $customerService = new CustomerService($conn);
+
+    $customerRecord = $customerService->getById($customerId);
+    if ($customerRecord === null) {
+        Security::logoutCustomer();
+        Security::startSecureSession();
+        Security::flash('warning', 'Your account session is no longer valid. Please sign in again.');
+        header('Location: login.php?redirect=checkout.php', true, 303);
+        exit;
+    }
+
+    $formData['customer_name'] = $customerRecord['name'];
+    $formData['customer_email'] = $customerRecord['email'];
+    $formData['phone'] = $customerRecord['phone'];
+
     $summary = $cartService->getSummary();
 } catch (RuntimeException) {
     $dbUnavailable = true;
@@ -51,24 +96,6 @@ try {
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $submittedCsrf = $_POST['csrf_token'] ?? null;
-    if (!Security::verifyCsrfToken(is_string($submittedCsrf) ? $submittedCsrf : null)) {
-        http_response_code(403);
-        require dirname(__DIR__) . '/templates/header.php';
-        ?>
-        <section class="section">
-            <div class="container detail-wrapper">
-                <div class="alert alert-error" role="alert">
-                    Security verification failed for your checkout request. Please return to checkout and try again.
-                </div>
-                <a href="checkout.php" class="btn btn-primary btn-sm">Return to Checkout</a>
-            </div>
-        </section>
-        <?php
-        require dirname(__DIR__) . '/templates/footer.php';
-        exit;
-    }
-
     $submittedNonce = $_POST['checkout_nonce'] ?? null;
     $validation = CheckoutValidator::validate($_POST);
     $formData = $validation['data'];
@@ -99,7 +126,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $created = $orderService->createOrder(
                 $validation['data'],
                 $cartService->getRawItems(),
-                $idempotencyKey
+                $idempotencyKey,
+                null,
+                $customerId
             );
 
             Security::consumeCheckoutNonce();
@@ -120,6 +149,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
+$flashes = Security::consumeFlashes();
 $csrfToken = Security::csrfToken();
 $checkoutNonce = Security::checkoutNonce();
 $cartItemCount = $summary['item_count'];
@@ -132,6 +162,12 @@ require dirname(__DIR__) . '/templates/header.php';
             <h1>Fresh Bite Checkout</h1>
             <p class="section-subtitle">Confirm delivery details and select your payment option</p>
         </div>
+
+        <?php foreach ($flashes as $flash): ?>
+            <div class="alert alert-<?= e($flash['type']) ?>" role="status">
+                <?= e($flash['message']) ?>
+            </div>
+        <?php endforeach; ?>
 
         <?php if ($dbUnavailable): ?>
             <div class="alert alert-error" role="alert">
